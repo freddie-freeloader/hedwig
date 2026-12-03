@@ -1,8 +1,8 @@
 port module Main exposing (main)
 
 import Browser
-import Html exposing (Html, aside, button, details, div, form, h1, h2, header, input, label, nav, p, span, summary, text, textarea)
-import Html.Attributes exposing (attribute, class, disabled, for, hidden, id, placeholder, readonly, rows, type_, value)
+import Html exposing (Html, aside, button, details, div, form, h1, h2, header, img, input, label, nav, p, span, strong, summary, text, textarea)
+import Html.Attributes exposing (alt, attribute, class, disabled, for, id, placeholder, readonly, rows, src, type_, value)
 import Html.Events exposing (onClick, onInput, onSubmit)
 import Json.Decode as D
 import Json.Encode as E
@@ -53,6 +53,11 @@ port installOffered : (() -> msg) -> Sub msg
 port installAccepted : (() -> msg) -> Sub msg
 port acceptInstall : () -> Cmd msg
 port dismissInstall : () -> Cmd msg
+port requestShareLink : E.Value -> Cmd msg
+port shareLinkReady : (E.Value -> msg) -> Sub msg
+port decodeShareText : String -> Cmd msg
+port shareTextDecoded : (E.Value -> msg) -> Sub msg
+port shareWithFriend : String -> Cmd msg
 
 
 type alias Flags =
@@ -63,6 +68,7 @@ type alias Flags =
     , tzEras : List { start : Int, offset : Int }
     , online : Bool
     , installDismissed : Bool
+    , canShare : Bool
     }
 
 
@@ -166,9 +172,20 @@ type Page
     | Help
 
 
-type PairMode
-    = Invite
-    | Join
+type PairStep
+    = ChooseRole
+    | InvitePrepare
+    | InviteSend
+    | InviteAnswer
+    | JoinPrepare
+    | JoinSend
+
+
+type ShareIntent
+    = NoShareIntent
+    | PrefillShare
+    | AcceptShare
+    | ConnectShare
 
 
 type ReleaseChoice
@@ -191,11 +208,21 @@ type alias Model =
     , address : String
     , submitting : Bool
     , nameError : String
-    , pairMode : PairMode
+    , pairStep : PairStep
     , createdInvitation : String
     , pastedInvitation : String
     , createdAnswer : String
     , pastedAnswer : String
+    , invitationFromLink : Bool
+    , strayAnswer : Bool
+    , readingShare : Bool
+    , preparingOffer : Bool
+    , joining : Bool
+    , shareUrl : String
+    , shareQr : String
+    , shareReady : Bool
+    , shareIntent : ShareIntent
+    , canShare : Bool
     , pairInviteError : String
     , pairAnswerError : String
     , connectionStatus : String
@@ -247,9 +274,20 @@ type Msg
     | CopyInvitation
     | CopyAnswer
     | CopyBackup
-    | SetPairMode PairMode
+    | BeginInvite
+    | BeginJoin
+    | BackToRoles
+    | NotNow
+    | ShowAnswerStep
+    | BackToInvitation
+    | UseDifferentInvitation
+    | UseDifferentAnswer
     | PastedInvitationChanged String
     | PastedAnswerChanged String
+    | CopyShareLink
+    | ShareLink
+    | ShareLinkReady D.Value
+    | ShareTextDecoded D.Value
     | CreateOffer
     | OfferResult D.Value
     | AcceptOffer
@@ -322,11 +360,25 @@ init flags =
       , address = ""
       , submitting = False
       , nameError = ""
-      , pairMode = Invite
+      , pairStep = initialPairStep flags.location
       , createdInvitation = ""
       , pastedInvitation = ""
       , createdAnswer = ""
       , pastedAnswer = ""
+      , invitationFromLink = False
+      , strayAnswer = False
+      , readingShare = isShareText flags.location
+      , preparingOffer = False
+      , joining = False
+      , shareUrl = ""
+      , shareQr = ""
+      , shareReady = False
+      , shareIntent =
+            if isShareText flags.location then
+                PrefillShare
+            else
+                NoShareIntent
+      , canShare = flags.canShare
       , pairInviteError = ""
       , pairAnswerError = ""
       , connectionStatus = "Disconnected"
@@ -363,6 +415,10 @@ init flags =
     , Cmd.batch
         [ initializeIdentity (E.object [ ( "name", E.string "" ) ])
         , Task.perform GotNow Time.now
+        , if isShareText flags.location then
+            decodeShareText flags.location
+          else
+            Cmd.none
         ]
     )
 
@@ -388,6 +444,8 @@ subscriptions _ =
         , connectivityChanged ConnectivityChanged
         , installOffered (\_ -> InstallOffered)
         , installAccepted (\_ -> InstallAccepted)
+        , shareLinkReady ShareLinkReady
+        , shareTextDecoded ShareTextDecoded
         ]
 
 
@@ -416,7 +474,11 @@ update msg model =
             )
 
         HashChanged hash ->
-            if model.phase /= Ready then
+            if isShareText hash then
+                ( { model | page = Pair, shareIntent = PrefillShare, readingShare = True }
+                , decodeShareText hash
+                )
+            else if model.phase /= Ready then
                 ( model, Cmd.none )
             else
                 ( { model | page = pageFromHash hash }, Cmd.none )
@@ -525,43 +587,104 @@ update msg model =
             , copyText model.identityBackup
             )
 
-        SetPairMode mode ->
-            ( { model | pairMode = mode }, Cmd.none )
+        BeginInvite ->
+            ( { model | pairStep = InvitePrepare, pairInviteError = "", strayAnswer = False }, Cmd.none )
+
+        BeginJoin ->
+            ( { model | pairStep = JoinPrepare, pairInviteError = "" }, Cmd.none )
+
+        BackToRoles ->
+            ( { model
+                | pairStep = ChooseRole
+                , pairInviteError = ""
+                , pairAnswerError = ""
+                , strayAnswer = False
+                , readingShare = False
+                , shareIntent =
+                    if model.shareIntent == PrefillShare then
+                        NoShareIntent
+                    else
+                        model.shareIntent
+              }
+            , Cmd.none
+            )
+
+        NotNow ->
+            ( { model
+                | pairStep = ChooseRole
+                , pastedInvitation = ""
+                , invitationFromLink = False
+                , pairInviteError = ""
+                , strayAnswer = False
+                , readingShare = False
+                , shareIntent = NoShareIntent
+              }
+            , Cmd.none
+            )
+
+        ShowAnswerStep ->
+            ( { model | pairStep = InviteAnswer, pairAnswerError = "" }, Cmd.none )
+
+        BackToInvitation ->
+            ( { model | pairStep = InviteSend, pairAnswerError = "" }, Cmd.none )
+
+        UseDifferentInvitation ->
+            ( { model | pastedInvitation = "", invitationFromLink = False, pairInviteError = "" }, Cmd.none )
+
+        UseDifferentAnswer ->
+            ( { model | pastedAnswer = "", pairAnswerError = "" }, Cmd.none )
 
         PastedInvitationChanged value ->
-            ( { model | pastedInvitation = value, pairInviteError = "" }, Cmd.none )
+            ( { model | pastedInvitation = value, invitationFromLink = False, pairInviteError = "" }, Cmd.none )
 
         PastedAnswerChanged value ->
             ( { model | pastedAnswer = value, pairAnswerError = "" }, Cmd.none )
 
         CreateOffer ->
-            if model.online then
-                ( model, createOffer () )
-            else
+            if not model.online then
                 ( { model | notice = Just (Notice friendNeedsConnection Info) }, Cmd.none )
+            else if model.preparingOffer then
+                ( model, Cmd.none )
+            else
+                ( { model | preparingOffer = True }, createOffer () )
 
         OfferResult value ->
             case D.decodeValue (D.field "sdp" D.string) value of
                 Ok sdp ->
                     ( { model
                         | createdInvitation = sdp
+                        , pairStep = InviteSend
                         , connectionStatus = "Waiting for your friend…"
                         , copied = ""
+                        , shareUrl = ""
+                        , shareQr = ""
+                        , shareReady = False
+                        , preparingOffer = False
                       }
-                    , Cmd.none
+                    , requestShareLink (shareRequest "invitation" sdp)
                     )
 
                 Err _ ->
-                    ( model, Cmd.none )
+                    ( { model | preparingOffer = False }, Cmd.none )
 
         AcceptOffer ->
-            if String.trim model.pastedInvitation == "" then
-                ( { model | pairInviteError = "Paste your friend's invitation first." }, Cmd.none )
+            let
+                invitation =
+                    String.trim model.pastedInvitation
+            in
+            if invitation == "" then
+                ( { model | pairInviteError = "The invitation is not here yet." }, Cmd.none )
             else if not model.online then
                 ( { model | notice = Just (Notice friendNeedsConnection Info) }, Cmd.none )
+            else if model.joining then
+                ( model, Cmd.none )
+            else if isShareText invitation then
+                ( { model | pairInviteError = "", shareIntent = AcceptShare, joining = True }
+                , decodeShareText invitation
+                )
             else
-                ( { model | pairInviteError = "" }
-                , acceptOffer (String.trim model.pastedInvitation)
+                ( { model | pairInviteError = "", joining = True }
+                , acceptOffer invitation
                 )
 
         AnswerResult value ->
@@ -569,24 +692,77 @@ update msg model =
                 Ok sdp ->
                     ( { model
                         | createdAnswer = sdp
+                        , pairStep = JoinSend
                         , connectionStatus = "Waiting for your friend…"
                         , copied = ""
+                        , shareUrl = ""
+                        , shareQr = ""
+                        , shareReady = False
+                        , joining = False
                       }
-                    , Cmd.none
+                    , requestShareLink (shareRequest "answer" sdp)
                     )
+
+                Err _ ->
+                    ( { model | joining = False }, Cmd.none )
+
+        SetRemoteAnswer ->
+            let
+                answer =
+                    String.trim model.pastedAnswer
+            in
+            if answer == "" then
+                ( { model | pairAnswerError = "The answer is not here yet." }, Cmd.none )
+            else if model.createdInvitation == "" then
+                ( { model | pairAnswerError = "This answer fits the desk that created the invitation." }, Cmd.none )
+            else if not model.online then
+                ( { model | notice = Just (Notice friendNeedsConnection Info) }, Cmd.none )
+            else if isShareText answer then
+                ( { model | pairAnswerError = "", shareIntent = ConnectShare }
+                , decodeShareText answer
+                )
+            else
+                ( { model | pairAnswerError = "" }
+                , setRemoteAnswer answer
+                )
+
+        CopyShareLink ->
+            if model.shareUrl == "" then
+                ( model, Cmd.none )
+            else
+                ( { model | copied = "link", notice = Just (Notice "Link copied" Success) }
+                , copyText model.shareUrl
+                )
+
+        ShareLink ->
+            ( model, shareWithFriend model.shareUrl )
+
+        ShareLinkReady value ->
+            case D.decodeValue shareLinkDecoder value of
+                Ok ready ->
+                    if shareMatches model ready.kind ready.envelope then
+                        ( { model | shareUrl = ready.url, shareQr = ready.qr, shareReady = True }, Cmd.none )
+                    else
+                        ( model, Cmd.none )
 
                 Err _ ->
                     ( model, Cmd.none )
 
-        SetRemoteAnswer ->
-            if String.trim model.pastedAnswer == "" then
-                ( { model | pairAnswerError = "Paste your friend's answer first." }, Cmd.none )
-            else if not model.online then
-                ( { model | notice = Just (Notice friendNeedsConnection Info) }, Cmd.none )
-            else
-                ( { model | pairAnswerError = "" }
-                , setRemoteAnswer (String.trim model.pastedAnswer)
-                )
+        ShareTextDecoded value ->
+            case
+                D.decodeValue
+                    (D.map3 (\ok kind envelope -> ( ok, kind, envelope ))
+                        (D.field "ok" D.bool)
+                        (D.field "kind" D.string)
+                        (D.field "envelope" D.string)
+                    )
+                    value
+            of
+                Ok ( True, kind, envelope ) ->
+                    applyShare model kind envelope
+
+                _ ->
+                    ( shareUnreadable model, Cmd.none )
 
         ConnectionResult value ->
             case
@@ -614,10 +790,22 @@ update msg model =
 
         ResetConnection ->
             ( { model
-                | createdInvitation = ""
+                | pairStep = ChooseRole
+                , createdInvitation = ""
                 , pastedInvitation = ""
                 , createdAnswer = ""
                 , pastedAnswer = ""
+                , invitationFromLink = False
+                , strayAnswer = False
+                , readingShare = False
+                , shareUrl = ""
+                , shareQr = ""
+                , shareReady = False
+                , shareIntent = NoShareIntent
+                , preparingOffer = False
+                , joining = False
+                , pairInviteError = ""
+                , pairAnswerError = ""
                 , connectionStatus = "Disconnected"
                 , iceDetails = ""
                 , notice = Just (Notice "Connection reset" Info)
@@ -741,6 +929,8 @@ update msg model =
                     ( { model
                         | notice = Just (Notice message (if tone == "info" then Info else Error))
                         , openingKey = ""
+                        , preparingOffer = False
+                        , joining = False
                       }
                     , Cmd.none
                     )
@@ -1097,7 +1287,13 @@ pairPage model =
     div [ class "screen stack" ]
         [ div []
             [ h1 [] [ text "Pair with a friend" ]
-            , p [ class "lede" ] [ text "One of you invites. The other joins. Then a letter can cross." ]
+            , if model.pairStep == ChooseRole && model.connectionStatus /= "Connected" then
+                div []
+                    [ p [ class "lede" ] [ text "When you are both here, a letter can pass between you." ]
+                    , p [ class "quiet" ] [ text "A link only helps the two desks find each other. It does not carry the letter." ]
+                    ]
+              else
+                text ""
             , p [ class "quiet" ] [ text "Inviting, joining, and receiving a letter need a connection." ]
             , if model.online then
                 text ""
@@ -1110,42 +1306,10 @@ pairPage model =
                 ]
                 [ text model.connectionStatus ]
             ]
-        , div [ class "tabs", attribute "role" "tablist", attribute "aria-label" "Pairing" ]
-            [ button
-                [ type_ "button"
-                , class "choice"
-                , id "tab-invite"
-                , attribute "role" "tab"
-                , attribute "aria-selected" (boolAttr (model.pairMode == Invite))
-                , attribute "aria-controls" "panel-invite"
-                , onClick (SetPairMode Invite)
-                ]
-                [ text "Invite a friend" ]
-            , button
-                [ type_ "button"
-                , class "choice"
-                , id "tab-join"
-                , attribute "role" "tab"
-                , attribute "aria-selected" (boolAttr (model.pairMode == Join))
-                , attribute "aria-controls" "panel-join"
-                , onClick (SetPairMode Join)
-                ]
-                [ text "Join a friend" ]
-            ]
-        , div
-            [ id "panel-invite"
-            , attribute "role" "tabpanel"
-            , attribute "aria-labelledby" "tab-invite"
-            , hidden (model.pairMode /= Invite)
-            ]
-            [ inviteFlow model ]
-        , div
-            [ id "panel-join"
-            , attribute "role" "tabpanel"
-            , attribute "aria-labelledby" "tab-join"
-            , hidden (model.pairMode /= Join)
-            ]
-            [ joinFlow model ]
+        , if model.connectionStatus == "Connected" then
+            connectedStep
+          else
+            pairStep model
         , div [ class "row" ]
             [ button [ type_ "button", class "btn btn-ghost", onClick ResetConnection ] [ text "Reset connection" ]
             ]
@@ -1180,87 +1344,280 @@ pairPage model =
         ]
 
 
-inviteFlow : Model -> Html Msg
-inviteFlow model =
+connectedStep : Html Msg
+connectedStep =
     div [ class "card" ]
-        [ h2 [] [ text "Invite a friend" ]
-        , p [ class "quiet" ] [ text "Create an invitation, copy it, and send it to them. Their reply comes back here." ]
+        [ h2 [] [ text "You are connected" ]
+        , p [ class "quiet" ] [ text "A letter can cross whenever you like. This page can stay open while it does." ]
         , div [ class "row" ]
-            [ button [ type_ "button", class "btn btn-primary", onClick CreateOffer ] [ text "Create invitation" ]
-            , button [ type_ "button", class "btn btn-ghost", onClick CopyInvitation ] [ text "Copy invitation" ]
-            , if model.copied == "invitation" then
-                span [ class "copied" ] [ text "Copied" ]
-              else
-                text ""
-            ]
-        , label [ class "lbl", for "your-invitation" ] [ text "Your invitation" ]
-        , textarea
-            [ class "field mono"
-            , id "your-invitation"
-            , rows 3
-            , readonly True
-            , value model.createdInvitation
-            , placeholder "Your invitation will appear here"
-            ]
-            []
-        , label [ class "lbl", for "friend-answer" ] [ text "Friend's answer" ]
-        , textarea
-            ([ class "field mono"
-             , id "friend-answer"
-             , rows 3
-             , value model.pastedAnswer
-             , placeholder "Paste your friend's answer"
-             , onInput PastedAnswerChanged
-             ]
-                ++ described "friend-answer-error" model.pairAnswerError
-            )
-            []
-        , fieldError "friend-answer-error" model.pairAnswerError
-        , div [ class "row" ]
-            [ button [ type_ "button", class "btn btn-primary", onClick SetRemoteAnswer ] [ text "Connect" ]
+            [ button [ type_ "button", class "btn btn-primary", onClick (Go Compose) ] [ text "Write a letter" ]
             ]
         ]
 
 
-joinFlow : Model -> Html Msg
-joinFlow model =
-    div [ class "card" ]
-        [ h2 [] [ text "Join a friend" ]
-        , p [ class "quiet" ] [ text "Paste the invitation they sent you, then copy your answer back to them." ]
-        , label [ class "lbl", for "friend-invitation" ] [ text "Friend's invitation" ]
-        , textarea
-            ([ class "field mono"
-             , id "friend-invitation"
-             , rows 3
-             , value model.pastedInvitation
-             , placeholder "Paste your friend's invitation"
-             , onInput PastedInvitationChanged
-             ]
-                ++ described "friend-invitation-error" model.pairInviteError
-            )
-            []
-        , fieldError "friend-invitation-error" model.pairInviteError
-        , div [ class "row" ]
-            [ button [ type_ "button", class "btn btn-primary", onClick AcceptOffer ] [ text "Create answer" ]
+pairStep : Model -> Html Msg
+pairStep model =
+    case model.pairStep of
+        ChooseRole ->
+            chooseRole
+
+        InvitePrepare ->
+            invitePrepare model
+
+        InviteSend ->
+            inviteSend model
+
+        InviteAnswer ->
+            inviteAnswer model
+
+        JoinPrepare ->
+            joinPrepare model
+
+        JoinSend ->
+            joinSend model
+
+
+chooseRole : Html Msg
+chooseRole =
+    div [ class "pair-paths" ]
+        [ button [ type_ "button", class "pair-path", onClick BeginInvite ]
+            [ strong [] [ text "Invite a friend" ]
+            , span [] [ text "You begin, and a link goes to them." ]
             ]
-        , label [ class "lbl", for "your-answer" ] [ text "Your answer" ]
-        , textarea
-            [ class "field mono"
-            , id "your-answer"
-            , rows 3
-            , readonly True
-            , value model.createdAnswer
-            , placeholder "Your answer will appear here"
-            ]
-            []
-        , div [ class "row" ]
-            [ button [ type_ "button", class "btn btn-ghost", onClick CopyAnswer ] [ text "Copy answer" ]
-            , if model.copied == "answer" then
-                span [ class "copied" ] [ text "Copied" ]
-              else
-                text ""
+        , button [ type_ "button", class "pair-path", onClick BeginJoin ]
+            [ strong [] [ text "Join a friend" ]
+            , span [] [ text "You have an invitation from them." ]
             ]
         ]
+
+
+invitePrepare : Model -> Html Msg
+invitePrepare model =
+    div [ class "card" ]
+        [ h2 [] [ text "An invitation" ]
+        , p [ class "quiet" ] [ text "This prepares a link your friend can open on their desk. It works when you are both here. The link does not deliver a letter." ]
+        , if model.preparingOffer then
+            p [ class "quiet" ] [ text "Preparing an invitation…" ]
+          else
+            div [ class "row" ]
+                [ button [ type_ "button", class "btn btn-primary", onClick CreateOffer ] [ text "Create an invitation" ]
+                , button [ type_ "button", class "btn btn-ghost", onClick BackToRoles ] [ text "Back" ]
+                ]
+        ]
+
+
+inviteSend : Model -> Html Msg
+inviteSend model =
+    div [ class "card" ]
+        [ h2 [] [ text "A link for your friend" ]
+        , p [ class "quiet" ] [ text "They can open it on their desk, while this page stays open. If you are near each other, the code can be scanned." ]
+        , shareBody model "invitation-link" "Invitation link" "Invitation code" "your-invitation" "Invitation text" "The invitation text can be copied and pasted instead." CopyInvitation "invitation" "Copy invitation text"
+        , p [ class "quiet" ] [ text "Their answer comes back to this same page." ]
+        , div [ class "row" ]
+            [ button [ type_ "button", class "btn btn-ghost", onClick ShowAnswerStep ] [ text "Their answer" ]
+            ]
+        ]
+
+
+inviteAnswer : Model -> Html Msg
+inviteAnswer model =
+    if model.readingShare then
+        div [ class "card" ]
+            [ h2 [] [ text "An answer" ]
+            , p [ class "quiet" ] [ text "Reading their answer…" ]
+            ]
+    else if model.strayAnswer then
+        div [ class "card" ]
+            [ h2 [] [ text "An answer arrived" ]
+            , p [ class "quiet" ] [ text "This answer belongs on the desk that created the invitation. It can be opened or pasted there. A different desk does not remember that invitation." ]
+            , div [ class "row" ]
+                [ button [ type_ "button", class "btn btn-ghost", onClick BackToRoles ] [ text "Back" ]
+                ]
+            ]
+    else
+        div [ class "card" ]
+            [ h2 [] [ text "Their answer" ]
+            , p [ class "quiet" ] [ text "A link or an answer can be pasted here. It belongs on this desk, the one that made the invitation." ]
+            , if String.startsWith "{" (String.trim model.pastedAnswer) then
+                div []
+                    [ p [ class "quiet" ] [ text "Their answer is here, whenever you want to connect." ]
+                    , div [ class "row" ]
+                        [ button [ type_ "button", class "btn btn-primary", onClick SetRemoteAnswer ] [ text "Connect" ]
+                        , button [ type_ "button", class "btn btn-ghost", onClick UseDifferentAnswer ] [ text "Paste a different answer" ]
+                        ]
+                    ]
+              else
+                div []
+                    [ label [ class "lbl", for "friend-answer" ] [ text "Their link or answer" ]
+                    , textarea
+                        ([ class "field mono"
+                         , id "friend-answer"
+                         , rows 3
+                         , value model.pastedAnswer
+                         , placeholder "Paste a link or answer"
+                         , attribute "spellcheck" "false"
+                         , onInput PastedAnswerChanged
+                         ]
+                            ++ described "friend-answer-error" model.pairAnswerError
+                        )
+                        []
+                    , fieldError "friend-answer-error" model.pairAnswerError
+                    , div [ class "row" ]
+                        [ button [ type_ "button", class "btn btn-primary", onClick SetRemoteAnswer ] [ text "Connect" ]
+                        , button [ type_ "button", class "btn btn-ghost", onClick BackToInvitation ] [ text "Back" ]
+                        ]
+                    ]
+            ]
+
+
+joinPrepare : Model -> Html Msg
+joinPrepare model =
+    if model.joining then
+        div [ class "card" ]
+            [ h2 [] [ text "Joining" ]
+            , p [ class "quiet" ] [ text "An answer is being prepared." ]
+            ]
+    else if model.readingShare && model.pastedInvitation == "" then
+        div [ class "card" ]
+            [ h2 [] [ text "A friend invited you" ]
+            , p [ class "quiet" ] [ text "Reading their invitation…" ]
+            , div [ class "row" ]
+                [ button [ type_ "button", class "btn btn-ghost", onClick NotNow ] [ text "Not now" ]
+                ]
+            ]
+    else if model.invitationFromLink && model.pastedInvitation /= "" then
+        div [ class "card" ]
+            [ h2 [] [ text "A friend invited you" ]
+            , p [ class "quiet" ] [ text "Their invitation is here. You can join whenever you like. It does not send a letter, and it works when you are both on your desks." ]
+            , div [ class "row" ]
+                [ button [ type_ "button", class "btn btn-primary", onClick AcceptOffer ] [ text "Join them" ]
+                , button [ type_ "button", class "btn btn-ghost", onClick NotNow ] [ text "Not now" ]
+                ]
+            , div [ class "row" ]
+                [ button [ type_ "button", class "btn btn-ghost", onClick UseDifferentInvitation ] [ text "Paste a different invitation" ]
+                ]
+            ]
+    else
+        div [ class "card" ]
+            [ h2 [] [ text "Join a friend" ]
+            , p [ class "quiet" ] [ text "A link or an invitation can be pasted here. Opening it does not send a letter. It works when you are both on your desks." ]
+            , label [ class "lbl", for "friend-invitation" ] [ text "Their link or invitation" ]
+            , textarea
+                ([ class "field mono"
+                 , id "friend-invitation"
+                 , rows 3
+                 , value model.pastedInvitation
+                 , placeholder "Paste a link or invitation"
+                 , attribute "spellcheck" "false"
+                 , onInput PastedInvitationChanged
+                 ]
+                    ++ described "friend-invitation-error" model.pairInviteError
+                )
+                []
+            , fieldError "friend-invitation-error" model.pairInviteError
+            , div [ class "row" ]
+                [ button [ type_ "button", class "btn btn-primary", onClick AcceptOffer ] [ text "Create an answer" ]
+                , button [ type_ "button", class "btn btn-ghost", onClick BackToRoles ] [ text "Back" ]
+                ]
+            ]
+
+
+joinSend : Model -> Html Msg
+joinSend model =
+    div [ class "card" ]
+        [ h2 [] [ text "An answer for them" ]
+        , p [ class "quiet" ] [ text "They can paste this link on the desk that invited you, on that same page. This page can stay open." ]
+        , shareBody model "answer-link" "Answer link" "Answer code" "your-answer" "Answer text" "The answer text can be copied and pasted instead." CopyAnswer "answer" "Copy answer text"
+        , p [ class "quiet" ] [ text "When the desks meet, this one will notice." ]
+        ]
+
+
+shareBody : Model -> String -> String -> String -> String -> String -> String -> Msg -> String -> String -> Html Msg
+shareBody model linkId linkLabel qrAlt textId textLabel hint copyMsg copyKey copyLabel =
+    let
+        envelope =
+            if textId == "your-answer" then
+                model.createdAnswer
+            else
+                model.createdInvitation
+    in
+    if not model.shareReady then
+        p [ class "quiet" ] [ text "Preparing a link…" ]
+    else if model.shareUrl == "" then
+        div []
+            [ p [ class "quiet" ] [ text "A link could not be made. The text is here instead." ]
+            , signalText textId textLabel envelope copyMsg copyKey copyLabel model
+            ]
+    else
+        div []
+            [ linkField linkId linkLabel model.shareUrl
+            , div [ class "row" ]
+                [ button [ type_ "button", class "btn btn-primary", onClick CopyShareLink ] [ text "Copy link" ]
+                , if model.canShare && model.shareUrl /= "" then
+                    button [ type_ "button", class "btn btn-ghost", onClick ShareLink ] [ text "Share link" ]
+                  else
+                    text ""
+                , copiedMark "link" model
+                ]
+            , pairQr qrAlt model.shareQr
+            , details [ class "fold" ]
+                [ summary [] [ text "If a link is awkward" ]
+                , p [ class "quiet" ] [ text hint ]
+                , signalText textId textLabel envelope copyMsg copyKey copyLabel model
+                ]
+            ]
+
+
+linkField : String -> String -> String -> Html msg
+linkField fieldId labelText url =
+    div []
+        [ label [ class "lbl", for fieldId ] [ text labelText ]
+        , textarea
+            [ class "field mono share-link"
+            , id fieldId
+            , rows 2
+            , readonly True
+            , value url
+            , placeholder "A link will appear here"
+            , attribute "spellcheck" "false"
+            ]
+            []
+        ]
+
+
+pairQr : String -> String -> Html msg
+pairQr labelText qr =
+    if qr == "" then
+        text ""
+    else
+        img [ class "pair-qr", src qr, alt labelText ] []
+
+
+signalText : String -> String -> String -> Msg -> String -> String -> Model -> Html Msg
+signalText fieldId labelText envelope copyMsg copyKey copyLabel model =
+    div []
+        [ label [ class "lbl", for fieldId ] [ text labelText ]
+        , textarea
+            [ class "field mono"
+            , id fieldId
+            , rows 3
+            , readonly True
+            , value envelope
+            ]
+            []
+        , div [ class "row" ]
+            [ button [ type_ "button", class "btn btn-ghost", onClick copyMsg ] [ text copyLabel ]
+            , copiedMark copyKey model
+            ]
+        ]
+
+
+copiedMark : String -> Model -> Html msg
+copiedMark key model =
+    if model.copied == key then
+        span [ class "copied" ] [ text "Copied" ]
+    else
+        text ""
 
 
 identityCard : Model -> Html Msg
@@ -1640,7 +1997,7 @@ helpPage =
         , p [ class "lede" ] [ text "A letter stays sealed until the day you chose. Both of you need to be here to pass it across. Nothing waits on a server in between." ]
         , div [ class "stack" ]
             [ faq "How do I invite a friend?"
-                "One of you creates an invitation and sends that text to the other. They choose Join a friend, paste it, and send an answer back. Paste that answer and choose Connect."
+                "One of you creates an invitation and sends the link. The other opens it and sends an answer link back. That link is pasted on the inviting desk, then Connect. The text can still be pasted if a link is awkward. This works when you are both here. The link does not carry the letter."
             , faq "When can a letter be read?"
                 "Not before the day it was sealed for. The seal is a public time lock, so neither of you can open it early."
             , faq "Do we both need to be here?"
@@ -2603,6 +2960,181 @@ hashFor page =
             "#help"
 
 
+initialPairStep : String -> PairStep
+initialPairStep location =
+    if String.contains "#i." location || String.contains "%23i." location then
+        JoinPrepare
+    else if String.contains "#a." location || String.contains "%23a." location then
+        InviteAnswer
+    else
+        ChooseRole
+
+
+isShareText : String -> Bool
+isShareText value =
+    String.contains "#i." value
+        || String.contains "#a." value
+        || String.contains "%23i." value
+        || String.contains "%23a." value
+
+
+shareRequest : String -> String -> E.Value
+shareRequest kind envelope =
+    E.object
+        [ ( "kind", E.string kind )
+        , ( "envelope", E.string envelope )
+        ]
+
+
+type alias ShareLinkPayload =
+    { kind : String
+    , url : String
+    , qr : String
+    , envelope : String
+    }
+
+
+shareLinkDecoder : D.Decoder ShareLinkPayload
+shareLinkDecoder =
+    D.map4 ShareLinkPayload
+        (D.field "kind" D.string)
+        (D.field "url" D.string)
+        (D.field "qr" D.string)
+        (D.field "envelope" D.string)
+
+
+shareMatches : Model -> String -> String -> Bool
+shareMatches model kind envelope =
+    envelope
+        /= ""
+        && ((kind == "invitation" && envelope == model.createdInvitation)
+                || (kind == "answer" && envelope == model.createdAnswer)
+           )
+
+
+applyShare : Model -> String -> String -> ( Model, Cmd Msg )
+applyShare model kind envelope =
+    case model.shareIntent of
+        AcceptShare ->
+            if kind == "invitation" then
+                ( { model
+                    | pastedInvitation = envelope
+                    , invitationFromLink = False
+                    , pairInviteError = ""
+                    , shareIntent = NoShareIntent
+                    , pairStep = JoinPrepare
+                    , joining = True
+                  }
+                , acceptOffer envelope
+                )
+            else
+                ( { model
+                    | pairInviteError = "This link is an answer, and this step is for an invitation."
+                    , shareIntent = NoShareIntent
+                    , joining = False
+                  }
+                , Cmd.none
+                )
+
+        ConnectShare ->
+            if kind == "answer" && model.createdInvitation /= "" then
+                ( { model
+                    | pastedAnswer = envelope
+                    , pairAnswerError = ""
+                    , shareIntent = NoShareIntent
+                    , pairStep = InviteAnswer
+                  }
+                , setRemoteAnswer envelope
+                )
+            else if kind /= "answer" then
+                ( { model
+                    | pairAnswerError = "This link is an invitation, and this step is for an answer."
+                    , shareIntent = NoShareIntent
+                  }
+                , Cmd.none
+                )
+            else
+                ( { model
+                    | strayAnswer = True
+                    , pairStep = InviteAnswer
+                    , page = Pair
+                    , pastedAnswer = ""
+                    , shareIntent = NoShareIntent
+                    , readingShare = False
+                  }
+                , Cmd.none
+                )
+
+        PrefillShare ->
+            ( prefillShare model kind envelope, Cmd.none )
+
+        NoShareIntent ->
+            ( model, Cmd.none )
+
+
+prefillShare : Model -> String -> String -> Model
+prefillShare model kind envelope =
+    if kind == "invitation" then
+        { model
+            | pastedInvitation = envelope
+            , invitationFromLink = True
+            , pairStep = JoinPrepare
+            , page = Pair
+            , pairInviteError = ""
+            , strayAnswer = False
+            , readingShare = False
+            , shareIntent = NoShareIntent
+        }
+    else if model.createdInvitation /= "" then
+        { model
+            | pastedAnswer = envelope
+            , pairStep = InviteAnswer
+            , page = Pair
+            , strayAnswer = False
+            , pairAnswerError = ""
+            , readingShare = False
+            , shareIntent = NoShareIntent
+        }
+    else
+        { model
+            | pairStep = InviteAnswer
+            , page = Pair
+            , strayAnswer = True
+            , pastedAnswer = ""
+            , readingShare = False
+            , shareIntent = NoShareIntent
+        }
+
+
+shareUnreadable : Model -> Model
+shareUnreadable model =
+    case model.shareIntent of
+        AcceptShare ->
+            { model
+                | pairInviteError = "This link could not be read. The text can be pasted instead."
+                , shareIntent = NoShareIntent
+                , readingShare = False
+                , joining = False
+            }
+
+        ConnectShare ->
+            { model
+                | pairAnswerError = "This link could not be read. The text can be pasted instead."
+                , shareIntent = NoShareIntent
+                , readingShare = False
+            }
+
+        _ ->
+            { model
+                | pairStep = ChooseRole
+                , page = Pair
+                , readingShare = False
+                , shareIntent = NoShareIntent
+                , joining = False
+                , notice = Just (Notice "This link could not be read." Info)
+            }
+
+
 pageFromHash : String -> Page
 pageFromHash location =
     if String.contains "#help" location then
@@ -2615,7 +3147,7 @@ pageFromHash location =
         Compose
     else if String.contains "#inbox" location then
         Inbox
-    else if String.contains "#owl" location || String.contains "#pair" location then
+    else if isShareText location || String.contains "#owl" location || String.contains "#pair" location then
         Pair
     else
         Desk

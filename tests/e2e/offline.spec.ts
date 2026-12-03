@@ -89,7 +89,8 @@ test('says what still needs a connection, and still lets you write', async ({ pa
   await expect(page.getByText(/Failed to fetch|Could not open letter/)).toHaveCount(0)
 
   await page.getByRole('button', { name: 'Pair', exact: true }).click()
-  await page.getByRole('button', { name: 'Create invitation' }).click()
+  await page.getByRole('button', { name: 'Invite a friend' }).click()
+  await page.getByRole('button', { name: 'Create an invitation' }).click()
   await expect(page.getByRole('status')).toContainText('Reaching your friend needs a connection')
 })
 
