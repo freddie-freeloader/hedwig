@@ -15,6 +15,14 @@ import {
   parseOuterEnvelope,
 } from './envelope.ts'
 import { presentConnectionStatus } from './connectionStatus.ts'
+import {
+  browserIsOffline,
+  friendNeedsConnection,
+  looksLikeNetworkFailure,
+  openNeedsConnection,
+  sealNeedsConnection,
+  sendNeedsConnection,
+} from './offlineNotes.ts'
 
 type ElmApp = {
   ports: {
@@ -302,6 +310,11 @@ export class HedwigBridge {
     this.send('bridgeError', { message })
   }
 
+  private note(message: string): void {
+    this.log(message)
+    this.send('bridgeError', { message, tone: 'info' })
+  }
+
   private async initializeIdentity(request: { name?: string }): Promise<void> {
     const existing = localStorage.getItem('hedwig-mvp-identity')
     let stored: StoredIdentity | null = null
@@ -557,6 +570,10 @@ export class HedwigBridge {
   }
 
   private retryEnvelope(id: string): void {
+    if (browserIsOffline()) {
+      this.note(sendNeedsConnection)
+      return
+    }
     const outbox = this.readArray('hedwig-outbox') as Array<{ id: string; envelope: string }>
     const item = outbox.find((entry) => entry.id === id)
     if (!item) {
@@ -692,7 +709,10 @@ export class HedwigBridge {
     peer.addEventListener('connectionstatechange', () => {
       this.postStatus(peer.connectionState)
       this.log(`Peer connection state: ${peer.connectionState}`)
-      if (peer.connectionState === 'failed') this.error('Could not connect')
+      if (peer.connectionState === 'failed') {
+        if (browserIsOffline()) this.note(friendNeedsConnection)
+        else this.error('Could not connect')
+      }
     })
     peer.addEventListener('icecandidate', (event) => {
       if (event.candidate) {
@@ -828,6 +848,10 @@ export class HedwigBridge {
   }
 
   private async createOffer(): Promise<void> {
+    if (browserIsOffline()) {
+      this.note(friendNeedsConnection)
+      return
+    }
     try {
       const peer = this.ensurePeer()
       this.attachChannel(peer.createDataChannel('hedwig'))
@@ -844,6 +868,10 @@ export class HedwigBridge {
   }
 
   private async acceptOffer(serialized: string): Promise<void> {
+    if (browserIsOffline()) {
+      this.note(friendNeedsConnection)
+      return
+    }
     try {
       const description = parseSignalingEnvelope(serialized, 'offer')
       const peer = this.ensurePeer()
@@ -861,6 +889,10 @@ export class HedwigBridge {
   }
 
   private async setRemoteAnswer(serialized: string): Promise<void> {
+    if (browserIsOffline()) {
+      this.note(friendNeedsConnection)
+      return
+    }
     try {
       const description = parseSignalingEnvelope(serialized, 'answer')
       await this.ensurePeer().setRemoteDescription(description)
@@ -878,6 +910,10 @@ export class HedwigBridge {
     releaseHours: number
     releaseSeconds?: number
   }): Promise<void> {
+    if (browserIsOffline()) {
+      this.note(sealNeedsConnection)
+      return
+    }
     try {
       if (!this.identity) throw new Error('Identity is not ready')
       const recipient = parseAddress(request.recipient)
@@ -968,11 +1004,19 @@ export class HedwigBridge {
       this.send('envelopeSent', { envelope: serialized, confirmed: false, envelopeId: id })
       this.log(`Envelope ${id} handed to the WebRTC data channel`)
     } catch (caught) {
+      if (looksLikeNetworkFailure(caught)) {
+        this.note(sealNeedsConnection)
+        return
+      }
       this.error(caught instanceof Error ? caught.message : 'Could not prepare envelope')
     }
   }
 
   private async decryptEnvelope(serialized: string): Promise<void> {
+    if (browserIsOffline()) {
+      this.note(openNeedsConnection)
+      return
+    }
     try {
       if (!this.identity) throw new Error('Identity is not ready')
       const outer = JSON.parse(serialized) as OuterEnvelope
@@ -1058,7 +1102,9 @@ export class HedwigBridge {
       this.loadState()
     } catch (caught) {
       const message = caught instanceof Error ? caught.message : 'Could not open letter'
-      if (/round|future|not yet|chain/i.test(message)) {
+      if (looksLikeNetworkFailure(caught)) {
+        this.note(openNeedsConnection)
+      } else if (/round|future|not yet|chain/i.test(message)) {
         this.error('This letter is still sealed. It opens on its day.')
       } else {
         this.error(message)
