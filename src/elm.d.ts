@@ -48,6 +48,11 @@ declare module '*.elm' {
       deleteArchivedSent: { send: (payload: unknown) => void; subscribe: (callback: (payload: unknown) => void) => void }
       retryEnvelope: { send: (payload: unknown) => void; subscribe: (callback: (payload: unknown) => void) => void }
       outboxUpdated: { send: (payload: unknown) => void; subscribe: (callback: (payload: unknown) => void) => void }
+      connectivityChanged: { send: (online: boolean) => void }
+      installOffered: { send: (payload: null) => void }
+      installAccepted: { send: (payload: null) => void }
+      acceptInstall: { subscribe: (callback: () => void) => void }
+      dismissInstall: { subscribe: (callback: () => void) => void }
     }
   }
 

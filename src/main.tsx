@@ -6,6 +6,7 @@ import '@fontsource/outfit/500.css'
 import '@fontsource/outfit/600.css'
 import { Elm } from './Main.elm'
 import { HedwigBridge } from './bridge.ts'
+import { installWasDismissed, mountInstallHint } from './installHint.ts'
 import { timezoneFlags } from './localTime.ts'
 import './index.css'
 
@@ -25,9 +26,19 @@ const app = Elm.Main.init({
     location: window.location.href,
     theme,
     now: Date.now(),
+    online: navigator.onLine,
+    installDismissed: installWasDismissed(),
     ...timezoneFlags(Date.now()),
   },
 })
+
+mountInstallHint(app.ports)
+
+const publishOnline = (): void => {
+  app.ports.connectivityChanged.send(navigator.onLine)
+}
+window.addEventListener('online', publishOnline)
+window.addEventListener('offline', publishOnline)
 
 app.ports.themeChanged.subscribe((nextTheme: string) => {
   document.documentElement.dataset.theme = nextTheme

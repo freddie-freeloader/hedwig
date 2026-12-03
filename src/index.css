@@ -467,9 +467,29 @@ textarea.field {
   font-weight: 560;
 }
 
-.notice-slot {
+.notice-slot,
+.install-hint {
   width: min(40rem, 100%);
   margin: 0 auto 0.9rem;
+}
+
+.install-hint {
+  border: 1px solid var(--color-line);
+  border-radius: 1rem;
+  background: var(--color-sheet);
+  padding: 0.85rem 0.95rem 0.95rem;
+}
+
+.install-hint p {
+  margin-bottom: 0.7rem;
+  color: var(--color-ink-soft);
+  line-height: 1.5;
+}
+
+.lede + .quiet,
+.quiet + .quiet,
+.offline-note {
+  margin-top: 0.45rem;
 }
 
 .notice {

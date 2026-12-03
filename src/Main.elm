@@ -1,7 +1,7 @@
 port module Main exposing (main)
 
 import Browser
-import Html exposing (Html, button, details, div, form, h1, h2, header, input, label, nav, p, span, summary, text, textarea)
+import Html exposing (Html, aside, button, details, div, form, h1, h2, header, input, label, nav, p, span, summary, text, textarea)
 import Html.Attributes exposing (attribute, class, disabled, for, hidden, id, placeholder, readonly, rows, type_, value)
 import Html.Events exposing (onClick, onInput, onSubmit)
 import Json.Decode as D
@@ -48,6 +48,11 @@ port deleteArchivedSent : String -> Cmd msg
 port resetConnection : () -> Cmd msg
 port retryEnvelope : String -> Cmd msg
 port outboxUpdated : (E.Value -> msg) -> Sub msg
+port connectivityChanged : (Bool -> msg) -> Sub msg
+port installOffered : (() -> msg) -> Sub msg
+port installAccepted : (() -> msg) -> Sub msg
+port acceptInstall : () -> Cmd msg
+port dismissInstall : () -> Cmd msg
 
 
 type alias Flags =
@@ -56,6 +61,8 @@ type alias Flags =
     , now : Int
     , tzOffset : Int
     , tzEras : List { start : Int, offset : Int }
+    , online : Bool
+    , installDismissed : Bool
     }
 
 
@@ -218,6 +225,9 @@ type alias Model =
     , archivedSent : List SentLetter
     , confirmation : Maybe String
     , debugLogs : List String
+    , online : Bool
+    , installOffer : Bool
+    , installDismissed : Bool
     }
 
 
@@ -282,6 +292,11 @@ type Msg
     | DeleteArchivedOutbox String
     | RestoreSent String
     | DeleteArchivedSent String
+    | ConnectivityChanged Bool
+    | InstallOffered
+    | InstallAccepted
+    | AcceptInstall
+    | DismissInstall
 
 
 main : Program Flags Model Msg
@@ -341,6 +356,9 @@ init flags =
       , archivedSent = []
       , confirmation = Nothing
       , debugLogs = []
+      , online = flags.online
+      , installOffer = False
+      , installDismissed = flags.installDismissed
       }
     , Cmd.batch
         [ initializeIdentity (E.object [ ( "name", E.string "" ) ])
@@ -367,6 +385,9 @@ subscriptions _ =
         , outboxUpdated StateLoadedResult
         , identityFileLoaded IdentityFileLoadedResult
         , hashChanged HashChanged
+        , connectivityChanged ConnectivityChanged
+        , installOffered (\_ -> InstallOffered)
+        , installAccepted (\_ -> InstallAccepted)
         ]
 
 
@@ -514,7 +535,10 @@ update msg model =
             ( { model | pastedAnswer = value, pairAnswerError = "" }, Cmd.none )
 
         CreateOffer ->
-            ( model, createOffer () )
+            if model.online then
+                ( model, createOffer () )
+            else
+                ( { model | notice = Just (Notice friendNeedsConnection Info) }, Cmd.none )
 
         OfferResult value ->
             case D.decodeValue (D.field "sdp" D.string) value of
@@ -533,6 +557,8 @@ update msg model =
         AcceptOffer ->
             if String.trim model.pastedInvitation == "" then
                 ( { model | pairInviteError = "Paste your friend's invitation first." }, Cmd.none )
+            else if not model.online then
+                ( { model | notice = Just (Notice friendNeedsConnection Info) }, Cmd.none )
             else
                 ( { model | pairInviteError = "" }
                 , acceptOffer (String.trim model.pastedInvitation)
@@ -555,6 +581,8 @@ update msg model =
         SetRemoteAnswer ->
             if String.trim model.pastedAnswer == "" then
                 ( { model | pairAnswerError = "Paste your friend's answer first." }, Cmd.none )
+            else if not model.online then
+                ( { model | notice = Just (Notice friendNeedsConnection Info) }, Cmd.none )
             else
                 ( { model | pairAnswerError = "" }
                 , setRemoteAnswer (String.trim model.pastedAnswer)
@@ -626,22 +654,26 @@ update msg model =
                 ( { model | composeTried = True }, Task.perform SendPrepared Time.now )
 
         SendPrepared now ->
-            case releaseDelay model.zone now (effectiveChoice model) of
-                Err message ->
-                    ( { model | now = now, openDateError = message }, Cmd.none )
+            if not model.online then
+                ( { model | now = now, notice = Just (Notice sealNeedsConnection Info) }, Cmd.none )
 
-                Ok delay ->
-                    ( { model | now = now, openDateError = "", notice = Just (Notice "Sealing your letter…" Info) }
-                    , prepareEnvelope
-                        (E.object
-                            [ ( "recipient", E.string (String.trim model.recipient) )
-                            , ( "subject", E.string (String.trim model.subject) )
-                            , ( "body", E.string model.body )
-                            , ( "releaseHours", E.float delay.hours )
-                            , ( "releaseSeconds", E.float delay.seconds )
-                            ]
+            else
+                case releaseDelay model.zone now (effectiveChoice model) of
+                    Err message ->
+                        ( { model | now = now, openDateError = message }, Cmd.none )
+
+                    Ok delay ->
+                        ( { model | now = now, openDateError = "", notice = Just (Notice "Sealing your letter…" Info) }
+                        , prepareEnvelope
+                            (E.object
+                                [ ( "recipient", E.string (String.trim model.recipient) )
+                                , ( "subject", E.string (String.trim model.subject) )
+                                , ( "body", E.string model.body )
+                                , ( "releaseHours", E.float delay.hours )
+                                , ( "releaseSeconds", E.float delay.seconds )
+                                ]
+                            )
                         )
-                    )
 
         EnvelopeSentResult value ->
             case
@@ -677,7 +709,10 @@ update msg model =
             )
 
         OpenSealed raw ->
-            ( { model | openingKey = raw }, decryptEnvelope raw )
+            if model.online then
+                ( { model | openingKey = raw }, decryptEnvelope raw )
+            else
+                ( { model | notice = Just (Notice openNeedsConnection Info) }, Cmd.none )
 
         LetterDecryptedResult value ->
             case D.decodeValue letterDecoder value of
@@ -694,9 +729,21 @@ update msg model =
                     ( { model | openingKey = "" }, Cmd.none )
 
         BridgeErrorResult value ->
-            case D.decodeValue (D.field "message" D.string) value of
-                Ok message ->
-                    ( { model | notice = Just (Notice message Error), openingKey = "" }, Cmd.none )
+            case
+                D.decodeValue
+                    (D.map2 Tuple.pair
+                        (D.field "message" D.string)
+                        (D.oneOf [ D.field "tone" D.string, D.succeed "error" ])
+                    )
+                    value
+            of
+                Ok ( message, tone ) ->
+                    ( { model
+                        | notice = Just (Notice message (if tone == "info" then Info else Error))
+                        , openingKey = ""
+                      }
+                    , Cmd.none
+                    )
 
                 Err _ ->
                     ( model, Cmd.none )
@@ -722,7 +769,10 @@ update msg model =
             ( { model | debugLogs = [] }, Cmd.none )
 
         RetryEnvelope envelopeId ->
-            ( model, retryEnvelope envelopeId )
+            if model.online then
+                ( model, retryEnvelope envelopeId )
+            else
+                ( { model | notice = Just (Notice sendNeedsConnection Info) }, Cmd.none )
 
         SaveDraft ->
             if String.trim model.subject == "" && String.trim model.body == "" && String.trim model.recipient == "" then
@@ -847,6 +897,21 @@ update msg model =
         DeleteArchivedSent id ->
             ( model, deleteArchivedSent id )
 
+        ConnectivityChanged online ->
+            ( { model | online = online }, Cmd.none )
+
+        InstallOffered ->
+            ( { model | installOffer = True }, Cmd.none )
+
+        InstallAccepted ->
+            ( { model | installOffer = False, installDismissed = True }, Cmd.none )
+
+        AcceptInstall ->
+            ( { model | installOffer = False }, acceptInstall () )
+
+        DismissInstall ->
+            ( { model | installOffer = False, installDismissed = True }, dismissInstall () )
+
         StateLoadedResult value ->
             case D.decodeValue stateDecoder value of
                 Ok state ->
@@ -915,6 +980,7 @@ view model =
                     , themeButton model
                     ]
                 , noticeView model.notice
+                , installHintView model
                 , case model.page of
                     Desk ->
                         deskHome model
@@ -961,6 +1027,7 @@ welcome model =
             , p [ class "lede" ] [ text "Ophelia's Rosemaries is a small desk for letters between two friends." ]
             , p [ class "lede" ] [ text "You write whenever you like, and seal each letter for a day. It stays closed until that day arrives." ]
             , p [ class "lede" ] [ text "To pass a letter across, you both need to be here together. There is no mailbox in between." ]
+            , p [ class "lede" ] [ text "The desk itself opens again without a connection. Sealing, opening, and sending a letter still need one." ]
             , form [ onSubmit SubmitWelcome ]
                 [ label [ class "lbl", for "welcome-name" ] [ text "Your name" ]
                 , input
@@ -1005,6 +1072,10 @@ deskHome model =
         , p [ class "today" ] [ text (formatDate model.zone model.now) ]
         , h1 [] [ text (greeting model.zone model.now model.name) ]
         , p [ class "lede" ] [ text "Write whenever you like. Each letter opens on the day you choose." ]
+        , if model.online then
+            text ""
+          else
+            offlineNote "You are offline. You can still read and write here."
         , div [ class "counts" ]
             [ p [] [ text (sealedSentence sealedCount) ]
             , if waitingCount == 0 then
@@ -1027,6 +1098,11 @@ pairPage model =
         [ div []
             [ h1 [] [ text "Pair with a friend" ]
             , p [ class "lede" ] [ text "One of you invites. The other joins. Then a letter can cross." ]
+            , p [ class "quiet" ] [ text "Inviting, joining, and receiving a letter need a connection." ]
+            , if model.online then
+                text ""
+              else
+                offlineNote "You are offline. Reaching your friend can wait."
             , p
                 [ class "status-line"
                 , attribute "data-testid" "connection-status"
@@ -1347,7 +1423,11 @@ composer model =
             )
             []
         , fieldError "letter-body-error" found.body
-        , p [ class "meta" ] [ text "You both need to be connected for it to cross." ]
+        , p [ class "quiet" ] [ text "A draft stays on this desk. Sealing it for its day needs a connection. Sending it needs your friend here too." ]
+        , if model.online then
+            text ""
+          else
+            offlineNote "You are offline. You can keep writing."
         , button [ type_ "button", class "seal-button", onClick PrepareEnvelope ]
             [ span [ class "seal-wax", attribute "aria-hidden" "true" ]
                 [ span [ class "sprig-on-wax" ] [] ]
@@ -1361,6 +1441,11 @@ inboxPage model =
     div []
         [ h1 [] [ text "Inbox" ]
         , p [ class "lede" ] [ text "Sealed letters wait here until their day." ]
+        , p [ class "quiet" ] [ text "Letters already here stay on this desk. Opening a seal needs a connection, to see whether its day has come." ]
+        , if model.online then
+            text ""
+          else
+            offlineNote "You are offline. Letters already open stay here."
         , if List.isEmpty model.sealed && List.isEmpty model.inbox then
             p [ class "quiet" ] [ text "No letters yet. When one arrives, it waits here with its seal until the day you chose." ]
           else
@@ -1439,6 +1524,7 @@ outboxPage model =
     div []
         [ h1 [] [ text "Outbox" ]
         , p [ class "lede" ] [ text "Letters stay here until they reach your friend." ]
+        , p [ class "quiet" ] [ text "Sending one on needs a connection with your friend." ]
         , if List.isEmpty model.outbox then
             p [ class "quiet" ] [ text "Nothing is waiting to go out." ]
           else
@@ -1559,6 +1645,8 @@ helpPage =
                 "Not before the day it was sealed for. The seal is a public time lock, so neither of you can open it early."
             , faq "Do we both need to be here?"
                 "Yes. The letter passes directly between your two browsers. If it cannot cross yet, it waits in your outbox."
+            , faq "What still needs a connection?"
+                "Sealing or opening a letter asks a public time lock whether the day has come. Passing a letter to a friend does too. The desk, a draft, and letters already stored here do not."
             , faq "Where do the letters live?"
                 "On this device, in this browser. A backup file holds your desk's keys. Keep that file private."
             , faq "Does changing my name change my address?"
@@ -1684,6 +1772,28 @@ themeButton model =
         ]
 
 
+installHintView : Model -> Html Msg
+installHintView model =
+    if not model.installOffer || model.installDismissed then
+        text ""
+    else
+        aside
+            [ class "install-hint"
+            , attribute "data-testid" "install-hint"
+            ]
+            [ p [] [ text "Rosemaries can sit on your home screen. Only if you want it. You can still add it later from the browser menu." ]
+            , div [ class "row" ]
+                [ button [ type_ "button", class "btn btn-primary", onClick AcceptInstall ] [ text "Add" ]
+                , button [ type_ "button", class "btn btn-ghost", onClick DismissInstall ] [ text "No thanks" ]
+                ]
+            ]
+
+
+offlineNote : String -> Html msg
+offlineNote message =
+    p [ class "quiet offline-note", attribute "data-testid" "offline-note" ] [ text message ]
+
+
 noticeView : Maybe Notice -> Html Msg
 noticeView maybeNotice =
     div [ class "notice-slot", attribute "aria-live" "polite" ]
@@ -1748,6 +1858,26 @@ boolAttr flag =
         "true"
     else
         "false"
+
+
+sealNeedsConnection : String
+sealNeedsConnection =
+    "Sealing needs a connection, so the letter can wait for its day. Your draft is still here."
+
+
+openNeedsConnection : String
+openNeedsConnection =
+    "Opening the seal needs a connection. The letter stays here, still sealed."
+
+
+friendNeedsConnection : String
+friendNeedsConnection =
+    "Reaching your friend needs a connection. You can still write on this desk."
+
+
+sendNeedsConnection : String
+sendNeedsConnection =
+    "Sending needs a connection with your friend. The letter is still here."
 
 
 toneName : NoticeTone -> String
