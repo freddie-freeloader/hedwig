@@ -55,7 +55,7 @@ port acceptInstall : () -> Cmd msg
 port dismissInstall : () -> Cmd msg
 port requestShareLink : E.Value -> Cmd msg
 port shareLinkReady : (E.Value -> msg) -> Sub msg
-port decodeShareText : String -> Cmd msg
+port decodeShareText : E.Value -> Cmd msg
 port shareTextDecoded : (E.Value -> msg) -> Sub msg
 port shareWithFriend : String -> Cmd msg
 
@@ -222,6 +222,7 @@ type alias Model =
     , shareQr : String
     , shareReady : Bool
     , shareIntent : ShareIntent
+    , shareNonce : Int
     , canShare : Bool
     , pairInviteError : String
     , pairAnswerError : String
@@ -378,6 +379,11 @@ init flags =
                 PrefillShare
             else
                 NoShareIntent
+      , shareNonce =
+            if isShareText flags.location then
+                1
+            else
+                0
       , canShare = flags.canShare
       , pairInviteError = ""
       , pairAnswerError = ""
@@ -416,7 +422,7 @@ init flags =
         [ initializeIdentity (E.object [ ( "name", E.string "" ) ])
         , Task.perform GotNow Time.now
         , if isShareText flags.location then
-            decodeShareText flags.location
+            decodeShareText (decodeRequest 1 flags.location)
           else
             Cmd.none
         ]
@@ -475,9 +481,11 @@ update msg model =
 
         HashChanged hash ->
             if isShareText hash then
-                ( { model | page = Pair, shareIntent = PrefillShare, readingShare = True }
-                , decodeShareText hash
-                )
+                let
+                    ( next, cmd ) =
+                        askDecode model PrefillShare hash
+                in
+                ( { next | page = Pair, readingShare = True }, cmd )
             else if model.phase /= Ready then
                 ( model, Cmd.none )
             else
@@ -600,6 +608,7 @@ update msg model =
                 , pairAnswerError = ""
                 , strayAnswer = False
                 , readingShare = False
+                , shareNonce = model.shareNonce + 1
                 , shareIntent =
                     if model.shareIntent == PrefillShare then
                         NoShareIntent
@@ -617,6 +626,7 @@ update msg model =
                 , pairInviteError = ""
                 , strayAnswer = False
                 , readingShare = False
+                , shareNonce = model.shareNonce + 1
                 , shareIntent = NoShareIntent
               }
             , Cmd.none
@@ -679,9 +689,11 @@ update msg model =
             else if model.joining then
                 ( model, Cmd.none )
             else if isShareText invitation then
-                ( { model | pairInviteError = "", shareIntent = AcceptShare, joining = True }
-                , decodeShareText invitation
-                )
+                let
+                    ( next, cmd ) =
+                        askDecode model AcceptShare invitation
+                in
+                ( { next | pairInviteError = "", joining = True }, cmd )
             else
                 ( { model | pairInviteError = "", joining = True }
                 , acceptOffer invitation
@@ -718,9 +730,11 @@ update msg model =
             else if not model.online then
                 ( { model | notice = Just (Notice friendNeedsConnection Info) }, Cmd.none )
             else if isShareText answer then
-                ( { model | pairAnswerError = "", shareIntent = ConnectShare }
-                , decodeShareText answer
-                )
+                let
+                    ( next, cmd ) =
+                        askDecode model ConnectShare answer
+                in
+                ( { next | pairAnswerError = "" }, cmd )
             else
                 ( { model | pairAnswerError = "" }
                 , setRemoteAnswer answer
@@ -749,20 +763,17 @@ update msg model =
                     ( model, Cmd.none )
 
         ShareTextDecoded value ->
-            case
-                D.decodeValue
-                    (D.map3 (\ok kind envelope -> ( ok, kind, envelope ))
-                        (D.field "ok" D.bool)
-                        (D.field "kind" D.string)
-                        (D.field "envelope" D.string)
-                    )
-                    value
-            of
-                Ok ( True, kind, envelope ) ->
-                    applyShare model kind envelope
+            case D.decodeValue shareTextDecoder value of
+                Ok decoded ->
+                    if decoded.id /= model.shareNonce then
+                        ( model, Cmd.none )
+                    else if decoded.ok && decoded.envelope /= "" then
+                        applyShare model decoded.kind decoded.envelope
+                    else
+                        ( shareUnreadable model, Cmd.none )
 
-                _ ->
-                    ( shareUnreadable model, Cmd.none )
+                Err _ ->
+                    ( model, Cmd.none )
 
         ConnectionResult value ->
             case
@@ -802,6 +813,7 @@ update msg model =
                 , shareQr = ""
                 , shareReady = False
                 , shareIntent = NoShareIntent
+                , shareNonce = model.shareNonce + 1
                 , preparingOffer = False
                 , joining = False
                 , pairInviteError = ""
@@ -1438,7 +1450,7 @@ inviteAnswer model =
         div [ class "card" ]
             [ h2 [] [ text "Their answer" ]
             , p [ class "quiet" ] [ text "A link or an answer can be pasted here. It belongs on this desk, the one that made the invitation." ]
-            , if String.startsWith "{" (String.trim model.pastedAnswer) then
+            , if completeAnswer model.pastedAnswer then
                 div []
                     [ p [ class "quiet" ] [ text "Their answer is here, whenever you want to connect." ]
                     , div [ class "row" ]
@@ -2978,12 +2990,86 @@ isShareText value =
         || String.contains "%23a." value
 
 
+{-| A pasted answer is ready when it is a whole signaling object, not a fragment. -}
+completeAnswer : String -> Bool
+completeAnswer raw =
+    case D.decodeString answerObjectDecoder (String.trim raw) of
+        Ok _ ->
+            True
+
+        Err _ ->
+            False
+
+
+answerObjectDecoder : D.Decoder ()
+answerObjectDecoder =
+    D.map3 (\_ _ _ -> ())
+        (D.field "type" answerTypeDecoder)
+        (D.field "sdp" sessionDecoder)
+        (D.field "expiresAt" D.float)
+
+
+answerTypeDecoder : D.Decoder ()
+answerTypeDecoder =
+    D.andThen
+        (\value ->
+            if value == "answer" then
+                D.succeed ()
+            else
+                D.fail "not an answer"
+        )
+        D.string
+
+
+sessionDecoder : D.Decoder ()
+sessionDecoder =
+    D.map2 (\_ _ -> ())
+        (D.field "type" D.string)
+        (D.field "sdp" D.string)
+
+
+decodeRequest : Int -> String -> E.Value
+decodeRequest id text =
+    E.object
+        [ ( "id", E.int id )
+        , ( "text", E.string text )
+        ]
+
+
+askDecode : Model -> ShareIntent -> String -> ( Model, Cmd Msg )
+askDecode model intent text =
+    let
+        id =
+            model.shareNonce + 1
+    in
+    ( { model | shareNonce = id, shareIntent = intent }
+    , decodeShareText (decodeRequest id text)
+    )
+
+
 shareRequest : String -> String -> E.Value
 shareRequest kind envelope =
     E.object
         [ ( "kind", E.string kind )
         , ( "envelope", E.string envelope )
         ]
+
+
+type alias ShareTextPayload =
+    { id : Int
+    , ok : Bool
+    , kind : String
+    , envelope : String
+    }
+
+
+shareTextDecoder : D.Decoder ShareTextPayload
+shareTextDecoder =
+    D.map4 ShareTextPayload
+        (D.field "id" D.int)
+        (D.field "ok" D.bool)
+        (D.field "kind" D.string)
+        (D.field "envelope" D.string)
 
 
 type alias ShareLinkPayload =

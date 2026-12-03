@@ -55,7 +55,7 @@ declare module '*.elm' {
       dismissInstall: { subscribe: (callback: () => void) => void }
       requestShareLink: { subscribe: (callback: (payload: unknown) => void) => void }
       shareLinkReady: { send: (payload: unknown) => void }
-      decodeShareText: { subscribe: (callback: (payload: string) => void) => void }
+      decodeShareText: { subscribe: (callback: (payload: unknown) => void) => void }
       shareTextDecoded: { send: (payload: unknown) => void }
       shareWithFriend: { subscribe: (callback: (payload: string) => void) => void }
     }

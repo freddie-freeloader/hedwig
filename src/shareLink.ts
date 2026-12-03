@@ -11,7 +11,7 @@ const MAX_ENVELOPE_LENGTH = 100_000
 type SharePorts = {
   requestShareLink: { subscribe: (callback: (payload: unknown) => void) => void }
   shareLinkReady: { send: (payload: unknown) => void }
-  decodeShareText: { subscribe: (callback: (payload: string) => void) => void }
+  decodeShareText: { subscribe: (callback: (payload: unknown) => void) => void }
   shareTextDecoded: { send: (payload: unknown) => void }
   shareWithFriend: { subscribe: (callback: (payload: string) => void) => void }
 }
@@ -26,8 +26,10 @@ export function attachSharePorts(ports: SharePorts, href: string, origin: string
     void publishShareLink(ports, origin, basePath, request.kind, request.envelope)
   })
 
-  ports.decodeShareText.subscribe((value) => {
-    void publishDecodedShare(ports, value)
+  ports.decodeShareText.subscribe((payload) => {
+    const request = readDecodeRequest(payload)
+    if (!request) return
+    void publishDecodedShare(ports, request.id, request.text)
   })
 
   ports.shareWithFriend.subscribe((url) => {
@@ -37,7 +39,8 @@ export function attachSharePorts(ports: SharePorts, href: string, origin: string
 
   if (parseShareHash(href)) {
     queueMicrotask(() => {
-      void publishDecodedShare(ports, href)
+      // Elm's first prefill uses id 1. A later request replaces it.
+      void publishDecodedShare(ports, 1, href)
     })
   }
 }
@@ -105,6 +108,14 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null
 }
 
+function readDecodeRequest(payload: unknown): { id: number; text: string } | null {
+  if (!isRecord(payload)) return null
+  const id = payload.id
+  const text = payload.text
+  if (typeof id !== 'number' || !Number.isInteger(id) || typeof text !== 'string') return null
+  return { id, text }
+}
+
 async function publishShareLink(
   ports: SharePorts,
   origin: string,
@@ -127,12 +138,12 @@ async function publishShareLink(
   }
 }
 
-async function publishDecodedShare(ports: SharePorts, value: string): Promise<void> {
+async function publishDecodedShare(ports: SharePorts, id: number, value: string): Promise<void> {
   try {
     const found = await readShareText(value)
-    ports.shareTextDecoded.send({ ok: true, kind: found.kind, envelope: found.envelope })
+    ports.shareTextDecoded.send({ id, ok: true, kind: found.kind, envelope: found.envelope })
   } catch {
-    ports.shareTextDecoded.send({ ok: false, kind: '', envelope: '' })
+    ports.shareTextDecoded.send({ id, ok: false, kind: '', envelope: '' })
   }
 }
 

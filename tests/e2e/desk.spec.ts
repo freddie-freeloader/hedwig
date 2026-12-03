@@ -262,6 +262,20 @@ test('still connects when the invitation and answer are pasted as text', async (
   await sender.close()
 })
 
+test('an unfinished answer stays editable', async ({ page }) => {
+  await openDesk(page)
+  await page.getByRole('button', { name: 'Pair', exact: true }).click()
+  await page.getByRole('button', { name: 'Invite a friend' }).click()
+  await page.getByRole('button', { name: 'Create an invitation' }).click()
+  await expect(page.getByLabel('Invitation link')).not.toHaveValue('', { timeout: 20_000 })
+  await page.getByRole('button', { name: 'Their answer' }).click()
+  const answer = page.getByLabel('Their link or answer')
+  await answer.fill('{')
+  await expect(answer).toHaveValue('{')
+  await answer.fill('{"type":"answer"')
+  await expect(answer).toHaveValue('{"type":"answer"')
+})
+
 test('an unreadable pairing link stays on the choice', async ({ page }) => {
   await openDesk(page)
   await page.goto('/#a.not-a-real-token')
