@@ -38,14 +38,15 @@ pnpm build
 
 1. Open Ophelia's Rosemaries in two browser profiles or tabs.
 2. Each person gives the desk a name on the welcome screen.
-3. Copy the letter address from **Pair**.
-4. One person chooses **Invite a friend**, creates an invitation, and sends that text across.
-5. The other chooses **Join a friend**, pastes the invitation, and creates an answer.
-6. Send the answer back. Paste it on the inviting desk and choose **Connect**.
-7. Write the subject and letter, and choose when it opens.
-8. Press the wax seal, **Seal & send**.
+3. Copy the letter address from **Pair** when a letter needs an address.
+4. On **Pair**, one person chooses **Invite a friend** and creates an invitation.
+5. They send the link, or the code, to the other person. The invitation text can still be copied if a link is awkward.
+6. The other person opens that link, or chooses **Join a friend** and pastes it, then creates an answer.
+7. They send the answer link back. It is pasted on the inviting desk, and **Connect** joins the two desks.
+8. Write the subject and letter, and choose when it opens.
+9. Press the wax seal, **Seal & send**.
 
-Both tabs must remain connected until the transfer is complete. A
+Both desks need to be open at the same time. A link only helps them find each other. It does not carry the letter. Both tabs must remain connected until the transfer is complete. A
 `1 second (test)` release preset is available when the page is opened with
 `?dev=1`.
 
@@ -195,7 +196,7 @@ Coverage currently includes:
 
 - Direct WebRTC may fail behind strict NAT or firewall configurations.
 - TURN is intentionally not used.
-- Manual signaling requires the peers to exchange invitation and answer text.
+- Manual signaling exchanges an invitation and an answer. A link or a code can carry that text. There is still no relay.
 - TLock guarantees timing, not metadata privacy or offline availability.
 - Browser storage is not hardware-backed.
 - The MVP does not implement recovery codes or cross-device identity backup.

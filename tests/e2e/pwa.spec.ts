@@ -103,3 +103,14 @@ test('the desk, a draft, and a stored letter open again with no network', async 
   await expect(page.getByRole('heading', { name: 'A letter already here' })).toBeVisible()
   await expect(page.getByText('This one was already on the desk.')).toBeVisible()
 })
+
+test('an invitation link keeps the pages base path', async ({ page }) => {
+  test.setTimeout(60_000)
+  await openDesk(page)
+  await page.getByRole('button', { name: 'Pair', exact: true }).click()
+  await page.getByRole('button', { name: 'Invite a friend' }).click()
+  await page.getByRole('button', { name: 'Create an invitation' }).click()
+  const invitationLink = page.getByLabel('Invitation link')
+  await expect.poll(async () => invitationLink.inputValue(), { timeout: 20_000 }).toMatch(/\/hedwig\/#i\./)
+  await expect(page.getByRole('img', { name: 'Invitation code' })).toBeVisible()
+})

@@ -431,6 +431,53 @@ textarea.field {
   margin: 0.9rem 0 0.2rem;
 }
 
+.pair-paths {
+  display: grid;
+  gap: 0.75rem;
+  margin-top: 1rem;
+}
+
+.pair-path {
+  width: 100%;
+  text-align: left;
+  border: 1px solid var(--color-line);
+  border-radius: 1.2rem;
+  background: var(--color-paper);
+  padding: 0.95rem 1rem;
+  cursor: pointer;
+}
+
+.pair-path strong {
+  display: block;
+  font-family: var(--font-serif);
+  font-weight: 500;
+  font-size: 1.45rem;
+  letter-spacing: -0.03em;
+  margin-bottom: 0.2rem;
+}
+
+.pair-path span {
+  display: block;
+  color: var(--color-ink-soft);
+  font-weight: 400;
+  line-height: 1.45;
+}
+
+.pair-qr {
+  display: block;
+  width: min(13.5rem, 100%);
+  height: auto;
+  margin: 0.85rem auto 0.2rem;
+  padding: 0.45rem;
+  border-radius: 1rem;
+  background: #f6f1e6;
+  scroll-margin-bottom: 5.5rem;
+}
+
+.share-link {
+  word-break: break-all;
+}
+
 .seal-button {
   display: grid;
   justify-items: center;

@@ -8,6 +8,7 @@ import { Elm } from './Main.elm'
 import { HedwigBridge } from './bridge.ts'
 import { installWasDismissed, mountInstallHint } from './installHint.ts'
 import { timezoneFlags } from './localTime.ts'
+import { attachSharePorts } from './shareLink.ts'
 import './index.css'
 
 const root = document.getElementById('root')
@@ -28,6 +29,7 @@ const app = Elm.Main.init({
     now: Date.now(),
     online: navigator.onLine,
     installDismissed: installWasDismissed(),
+    canShare: typeof navigator.share === 'function',
     ...timezoneFlags(Date.now()),
   },
 })
@@ -61,6 +63,8 @@ window.addEventListener('popstate', () => {
 app.ports.copyText.subscribe((text: string) => {
   void navigator.clipboard.writeText(text).catch(() => undefined)
 })
+
+attachSharePorts(app.ports, window.location.href, window.location.origin, import.meta.env.BASE_URL)
 
 app.ports.downloadIdentity.subscribe((backup: string) => {
   if (!backup) return
