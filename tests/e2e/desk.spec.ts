@@ -429,3 +429,100 @@ test('delivers bytes over a real same-page WebRTC data channel', async ({ page }
   }
   expect(result).toEqual({ ok: true, payload })
 })
+
+// TEST-NET-3 (RFC 5737) is not routed. Browsers still query the real STUN
+// servers in parallel, so this extra server must not hold up an invitation.
+const unreachableStun = `
+  const native = window.RTCPeerConnection
+  class WrappedPeerConnection extends native {
+    constructor(config) {
+      const iceServers = [...(config && config.iceServers ? config.iceServers : []), { urls: 'stun:203.0.113.5:19302' }]
+      super(Object.assign({}, config, { iceServers }))
+    }
+  }
+  window.RTCPeerConnection = WrappedPeerConnection
+`
+
+test('still pairs when one STUN server cannot be reached', async ({ browser }) => {
+  test.setTimeout(60_000)
+  const sender = await browser.newContext()
+  const recipient = await browser.newContext()
+  const senderPage = await sender.newPage()
+  const recipientPage = await recipient.newPage()
+  await senderPage.addInitScript(unreachableStun)
+  await recipientPage.addInitScript(unreachableStun)
+
+  await Promise.all([openDesk(senderPage), openDesk(recipientPage)])
+  await senderPage.getByRole('button', { name: 'Pair', exact: true }).click()
+  await senderPage.getByRole('button', { name: 'Invite a friend' }).click()
+  const started = Date.now()
+  await senderPage.getByRole('button', { name: 'Create an invitation' }).click()
+  const invitationLink = senderPage.getByLabel('Invitation link')
+  await expect.poll(async () => (await invitationLink.inputValue()).length, { timeout: 15_000 }).toBeGreaterThan(20)
+  expect(Date.now() - started).toBeLessThan(4_500)
+  const invitationUrl = await invitationLink.inputValue()
+
+  await recipientPage.goto(invitationUrl)
+  await expect(recipientPage.getByRole('heading', { name: 'A friend invited you' })).toBeVisible()
+  await recipientPage.getByRole('button', { name: 'Join them' }).click()
+  const answerLink = recipientPage.getByLabel('Answer link')
+  await expect.poll(async () => (await answerLink.inputValue()).length, { timeout: 15_000 }).toBeGreaterThan(20)
+  const answerUrl = await answerLink.inputValue()
+
+  await senderPage.getByRole('button', { name: 'Their answer' }).click()
+  await senderPage.getByLabel('Their link or answer').fill(answerUrl)
+  await senderPage.getByRole('button', { name: 'Connect', exact: true }).click()
+  await expect.poll(async () => senderPage.getByTestId('connection-status').innerText(), { timeout: 30_000 }).toBe('Connected')
+  await expect.poll(async () => recipientPage.getByTestId('connection-status').innerText(), { timeout: 30_000 }).toBe('Connected')
+
+  await recipient.close()
+  await sender.close()
+})
+
+test('pairs two desks and delivers a letter', async ({ browser }) => {
+  test.setTimeout(90_000)
+  const sender = await browser.newContext()
+  const recipient = await browser.newContext()
+  const senderPage = await sender.newPage()
+  const recipientPage = await recipient.newPage()
+
+  await Promise.all([openDesk(senderPage, '/?dev=1'), openDesk(recipientPage)])
+  await recipientPage.getByRole('button', { name: 'Pair', exact: true }).click()
+  await expect(recipientPage.locator('.address')).toHaveText(/^owl1/, { timeout: 15_000 })
+  const address = (await recipientPage.locator('.address').innerText()).trim()
+
+  await senderPage.getByRole('button', { name: 'Pair', exact: true }).click()
+  await senderPage.getByRole('button', { name: 'Invite a friend' }).click()
+  await senderPage.getByRole('button', { name: 'Create an invitation' }).click()
+  const invitationLink = senderPage.getByLabel('Invitation link')
+  await expect.poll(async () => (await invitationLink.inputValue()).length, { timeout: 20_000 }).toBeGreaterThan(20)
+  const invitationUrl = await invitationLink.inputValue()
+
+  await recipientPage.goto(invitationUrl)
+  await expect(recipientPage.getByRole('heading', { name: 'A friend invited you' })).toBeVisible()
+  await recipientPage.getByRole('button', { name: 'Join them' }).click()
+  const answerLink = recipientPage.getByLabel('Answer link')
+  await expect.poll(async () => (await answerLink.inputValue()).length, { timeout: 20_000 }).toBeGreaterThan(20)
+  const answerUrl = await answerLink.inputValue()
+
+  await senderPage.getByRole('button', { name: 'Their answer' }).click()
+  await senderPage.getByLabel('Their link or answer').fill(answerUrl)
+  await senderPage.getByRole('button', { name: 'Connect', exact: true }).click()
+  await expect.poll(async () => senderPage.getByTestId('connection-status').innerText(), { timeout: 30_000 }).toBe('Connected')
+  await expect.poll(async () => recipientPage.getByTestId('connection-status').innerText(), { timeout: 30_000 }).toBe('Connected')
+
+  await senderPage.getByRole('button', { name: 'Write', exact: true }).click()
+  await senderPage.getByLabel('Their address').fill(address)
+  await senderPage.getByLabel('Subject').fill('A sprig of rosemary')
+  await senderPage.getByLabel('The letter').fill('This should reach your desk.')
+  await senderPage.getByRole('button', { name: '1 second (test)' }).click()
+  await senderPage.getByRole('button', { name: 'Seal & send' }).click()
+  await expect(senderPage.getByText('Your friend has the letter.')).toBeVisible({ timeout: 45_000 })
+  await expect(recipientPage.getByText('A letter arrived. It will open on its day.')).toBeVisible()
+  await recipientPage.getByRole('button', { name: 'Inbox', exact: true }).click()
+  await expect(recipientPage.getByText('Sealed', { exact: true })).toBeVisible()
+  await expect(recipientPage.getByRole('heading', { name: 'From A friend' })).toBeVisible()
+
+  await recipient.close()
+  await sender.close()
+})

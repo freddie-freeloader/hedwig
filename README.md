@@ -92,7 +92,7 @@ The browser bridge in `src/bridge.ts` owns APIs Elm cannot access directly:
 - browser local storage;
 - X25519 letter encryption;
 - drand/TLock encryption and decryption;
-- STUN-assisted WebRTC;
+- WebRTC assisted by public STUN servers;
 - copy/paste signaling;
 - application-level delivery confirmations.
 
@@ -117,7 +117,7 @@ The letter is protected by two layers:
 - Clearing browser storage removes the local identity.
 - Two browser profiles do not share an identity.
 - Plaintext and private keys do not pass through a server.
-- STUN may observe network addresses used for connection discovery.
+- STUN servers may observe the network addresses used for discovery.
 - TLock requires public drand infrastructure to publish future randomness.
 - This MVP has not received an independent security audit.
 
@@ -186,7 +186,7 @@ Coverage currently includes:
   obtains the file can impersonate the desk and decrypt letters addressed to it.
 - Browser local storage does not provide hardware-backed secrecy. Clearing,
   copying, or malicious script access can affect identity and saved mail.
-- WebRTC peers and STUN can observe connection metadata and IP addresses.
+- WebRTC peers and STUN servers can observe connection metadata and IP addresses.
   Letter bodies remain TLock and recipient-key encrypted.
 - Drand TLock provides time-based secrecy, not sender authenticity or a
   hardware trust boundary. The app separately verifies Ed25519 and recipient

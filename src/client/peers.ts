@@ -1,6 +1,7 @@
 import { isRecord } from '../crypto/bytes.ts'
 import type { Envelope } from '../crypto/letter.ts'
 import { parseEnvelope } from '../crypto/letter.ts'
+import { iceConfiguration } from '../ice.ts'
 import type { Signal } from '../relay/api.ts'
 
 export type PeerLetterResult = 'ok' | 'invalid' | 'stale-inbox'
@@ -17,10 +18,6 @@ type ChannelMessage =
   | { type: 'letter'; envelope: Envelope }
   | { type: 'ack'; id: string }
   | { type: 'nack'; id: string; reason: 'invalid' | 'stale-inbox' }
-
-const ICE: RTCConfiguration = {
-  iceServers: [{ urls: 'stun:stun.l.google.com:19302' }],
-}
 
 export class PeerPost {
   private readonly pcs = new Map<string, RTCPeerConnection>()
@@ -139,7 +136,7 @@ export class PeerPost {
     if (existing && existing.connectionState !== 'closed' && existing.connectionState !== 'failed') {
       return existing
     }
-    const pc = new RTCPeerConnection(ICE)
+    const pc = new RTCPeerConnection(iceConfiguration)
     this.pcs.set(remote, pc)
     pc.onicecandidate = (event) => {
       if (!event.candidate) return
