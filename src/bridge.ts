@@ -15,6 +15,7 @@ import {
   parseOuterEnvelope,
 } from './envelope.ts'
 import { presentConnectionStatus } from './connectionStatus.ts'
+import { iceConfiguration, waitForLocalCandidates } from './ice.ts'
 import {
   browserIsOffline,
   friendNeedsConnection,
@@ -703,9 +704,7 @@ export class HedwigBridge {
   private ensurePeer(): RTCPeerConnection {
     if (this.peer) return this.peer
     this.iceCandidateCount = 0
-    const peer = new RTCPeerConnection({
-      iceServers: [{ urls: 'stun:stun.l.google.com:19302' }],
-    })
+    const peer = new RTCPeerConnection(iceConfiguration)
     peer.addEventListener('connectionstatechange', () => {
       this.postStatus(peer.connectionState)
       this.log(`Peer connection state: ${peer.connectionState}`)
@@ -834,19 +833,6 @@ export class HedwigBridge {
     }
   }
 
-  private async waitForIce(peer: RTCPeerConnection): Promise<void> {
-    if (peer.iceGatheringState === 'complete') return
-    await new Promise<void>((resolve) => {
-      const timeout = window.setTimeout(resolve, 5000)
-      peer.addEventListener('icegatheringstatechange', () => {
-        if (peer.iceGatheringState === 'complete') {
-          window.clearTimeout(timeout)
-          resolve()
-        }
-      })
-    })
-  }
-
   private async createOffer(): Promise<void> {
     if (browserIsOffline()) {
       this.note(friendNeedsConnection)
@@ -857,8 +843,8 @@ export class HedwigBridge {
       this.attachChannel(peer.createDataChannel('hedwig'))
       const offer = await peer.createOffer()
       await peer.setLocalDescription(offer)
-      await this.waitForIce(peer)
-      this.log(`ICE gathering complete (${peer.iceGatheringState})`)
+      await waitForLocalCandidates(peer, 5000)
+      this.log(`ICE candidates ready (${peer.iceGatheringState})`)
       const envelope = createSignalingEnvelope('offer', peer.localDescription as RTCSessionDescriptionInit)
       this.send('offerCreated', { sdp: JSON.stringify(envelope) })
       this.postStatus('waiting-for-answer')
@@ -878,8 +864,8 @@ export class HedwigBridge {
       await peer.setRemoteDescription(description)
       const answer = await peer.createAnswer()
       await peer.setLocalDescription(answer)
-      await this.waitForIce(peer)
-      this.log(`ICE gathering complete (${peer.iceGatheringState})`)
+      await waitForLocalCandidates(peer, 5000)
+      this.log(`ICE candidates ready (${peer.iceGatheringState})`)
       const envelope = createSignalingEnvelope('answer', peer.localDescription as RTCSessionDescriptionInit)
       this.send('answerCreated', { sdp: JSON.stringify(envelope) })
       this.postStatus('waiting-for-peer')
