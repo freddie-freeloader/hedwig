@@ -17,6 +17,14 @@ import {
 import { presentConnectionStatus } from './connectionStatus.ts'
 import { iceConfiguration, waitForLocalCandidates } from './ice.ts'
 import {
+  appendTailscaleHostCandidates,
+  iceStatFromReport,
+  parseTailscaleIpv4,
+  selectedPairUsesTailscale,
+  tailscaleAddressKey,
+  waitForHostCandidate,
+} from './tailscale.ts'
+import {
   browserIsOffline,
   friendNeedsConnection,
   looksLikeNetworkFailure,
@@ -32,6 +40,8 @@ type ElmApp = {
     createOffer: { send: (payload: null) => void; subscribe?: (callback: (payload: unknown) => void) => void }
     acceptOffer: { send: (payload: string) => void; subscribe?: (callback: (payload: unknown) => void) => void }
     setRemoteAnswer: { send: (payload: string) => void; subscribe?: (callback: (payload: unknown) => void) => void }
+    setTailscaleAddress: { subscribe?: (callback: (payload: string) => void) => void }
+    tailscaleAddressLoaded: { send: (payload: unknown) => void }
     prepareEnvelope: {
       send: (payload: {
         recipient: string
@@ -119,6 +129,17 @@ type OuterEnvelope = {
 }
 
 
+function statusPayload(
+  status: string,
+  detail?: string,
+  path?: string,
+): { status: string; detail?: string; path?: string } {
+  const payload: { status: string; detail?: string; path?: string } = { status }
+  if (detail !== undefined) payload.detail = detail
+  if (path) payload.path = path
+  return payload
+}
+
 function decodeUtf8(bytes: Uint8Array): string {
   return new TextDecoder().decode(bytes)
 }
@@ -167,6 +188,7 @@ export class HedwigBridge {
   private chunkSession: ChunkSession | null = null
   private iceCandidateCount = 0
   private statusLabel = 'Disconnected'
+  private tailscaleAddress = ''
 
   constructor(app: ElmApp) {
     this.app = app
@@ -243,6 +265,11 @@ export class HedwigBridge {
     app.ports.resetConnection.subscribe?.(() => {
       this.resetConnection()
     })
+    app.ports.setTailscaleAddress.subscribe?.((payload) => {
+      this.rememberTailscaleAddress(payload)
+    })
+    this.tailscaleAddress = parseTailscaleIpv4(localStorage.getItem(tailscaleAddressKey) ?? '') ?? ''
+    this.send('tailscaleAddressLoaded', { address: this.tailscaleAddress })
 
     void this.initializeIdentity({}).then(() => this.loadState())
   }
@@ -282,6 +309,9 @@ export class HedwigBridge {
       case 'identityExported':
         this.app.ports.identityExported.send(payload)
         break
+      case 'tailscaleAddressLoaded':
+        this.app.ports.tailscaleAddressLoaded.send(payload)
+        break
     }
   }
 
@@ -291,19 +321,16 @@ export class HedwigBridge {
     this.send('debugLog', { time, message })
   }
 
-  private postStatus(status: string, detail?: string): void {
+  private postStatus(status: string, detail?: string, path?: string): void {
     if (status === 'new' && this.statusLabel !== 'Disconnected') {
-      if (detail !== undefined) {
-        this.send('connectionStatus', { status: this.statusLabel, detail })
+      if (detail !== undefined || path) {
+        this.send('connectionStatus', statusPayload(this.statusLabel, detail, path))
       }
       return
     }
     const shown = presentConnectionStatus(status)
     this.statusLabel = shown
-    this.send(
-      'connectionStatus',
-      detail === undefined ? { status: shown } : { status: shown, detail },
-    )
+    this.send('connectionStatus', statusPayload(shown, detail, path))
   }
 
   private error(message: string): void {
@@ -746,6 +773,8 @@ export class HedwigBridge {
     channel.addEventListener('open', () => {
       this.postStatus('connected')
       this.log('WebRTC data channel opened')
+      const peer = this.peer
+      if (peer) void this.noteTailscale(peer)
     })
     channel.addEventListener('close', () => {
       this.postStatus('disconnected')
@@ -833,6 +862,50 @@ export class HedwigBridge {
     }
   }
 
+  private rememberTailscaleAddress(raw: string): void {
+    const trimmed = raw.trim()
+    if (!trimmed) {
+      this.tailscaleAddress = ''
+      localStorage.removeItem(tailscaleAddressKey)
+      return
+    }
+    const parsed = parseTailscaleIpv4(trimmed)
+    if (!parsed) {
+      this.tailscaleAddress = ''
+      return
+    }
+    this.tailscaleAddress = parsed
+    try {
+      localStorage.setItem(tailscaleAddressKey, parsed)
+    } catch {
+      this.log('Could not save the Tailscale address')
+    }
+  }
+
+  private signalingDescription(description: RTCSessionDescription | null): RTCSessionDescriptionInit | null {
+    if (!description?.sdp || (description.type !== 'offer' && description.type !== 'answer')) return null
+    const sdp = this.tailscaleAddress
+      ? appendTailscaleHostCandidates(description.sdp, this.tailscaleAddress)
+      : description.sdp
+    if (sdp !== description.sdp) this.log('Added a Tailscale address to the connection')
+    return { type: description.type, sdp }
+  }
+
+  private async noteTailscale(peer: RTCPeerConnection): Promise<void> {
+    try {
+      const stats = await peer.getStats()
+      const reports: ReturnType<typeof iceStatFromReport>[] = []
+      stats.forEach((report) => {
+        reports.push(iceStatFromReport(report))
+      })
+      if (!selectedPairUsesTailscale(reports)) return
+      this.log('The connection is using a Tailscale address')
+      this.postStatus('connected', undefined, 'tailscale')
+    } catch {
+      // Stats are a courtesy. The data channel is already open.
+    }
+  }
+
   private async createOffer(): Promise<void> {
     if (browserIsOffline()) {
       this.note(friendNeedsConnection)
@@ -844,8 +917,11 @@ export class HedwigBridge {
       const offer = await peer.createOffer()
       await peer.setLocalDescription(offer)
       await waitForLocalCandidates(peer, 5000)
+      if (this.tailscaleAddress) await waitForHostCandidate(peer, 2000)
       this.log(`ICE candidates ready (${peer.iceGatheringState})`)
-      const envelope = createSignalingEnvelope('offer', peer.localDescription as RTCSessionDescriptionInit)
+      const description = this.signalingDescription(peer.localDescription)
+      if (!description) throw new Error('Could not create invitation')
+      const envelope = createSignalingEnvelope('offer', description)
       this.send('offerCreated', { sdp: JSON.stringify(envelope) })
       this.postStatus('waiting-for-answer')
     } catch (caught) {
@@ -865,8 +941,11 @@ export class HedwigBridge {
       const answer = await peer.createAnswer()
       await peer.setLocalDescription(answer)
       await waitForLocalCandidates(peer, 5000)
+      if (this.tailscaleAddress) await waitForHostCandidate(peer, 2000)
       this.log(`ICE candidates ready (${peer.iceGatheringState})`)
-      const envelope = createSignalingEnvelope('answer', peer.localDescription as RTCSessionDescriptionInit)
+      const answerDescription = this.signalingDescription(peer.localDescription)
+      if (!answerDescription) throw new Error('Could not create answer')
+      const envelope = createSignalingEnvelope('answer', answerDescription)
       this.send('answerCreated', { sdp: JSON.stringify(envelope) })
       this.postStatus('waiting-for-peer')
     } catch (caught) {

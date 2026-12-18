@@ -11,6 +11,8 @@ declare module '*.elm' {
       createOffer: { send: (payload: null) => void }
       acceptOffer: { send: (payload: string) => void }
       setRemoteAnswer: { send: (payload: string) => void }
+      setTailscaleAddress: { subscribe: (callback: (payload: string) => void) => void }
+      tailscaleAddressLoaded: { send: (payload: unknown) => void }
       prepareEnvelope: {
         send: (payload: {
           recipient: string
