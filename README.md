@@ -53,6 +53,17 @@ Both desks need to be open at the same time. A link only helps them find each ot
 `1 second (test)` release preset is available when the page is opened with
 `?dev=1`.
 
+## Tailscale
+
+If a firewall blocks the direct connection, and both friends are on the same
+Tailscale network, each person can enter their own Tailscale IPv4 address on
+**Pair**. It is saved in this browser only. The invitation and the answer then
+include that address, and the desks try it alongside the usual candidates.
+Leave the field empty and the connection is unchanged. There is still no relay.
+
+On each computer, `tailscale ip -4` prints the address. It looks like
+`100.64.x.x`.
+
 ## Architecture
 
 ```mermaid
@@ -197,7 +208,7 @@ Coverage currently includes:
 
 ## Limitations
 
-- Direct WebRTC may fail behind strict NAT or firewall configurations.
+- Direct WebRTC may fail behind strict NAT or firewall configurations. An optional Tailscale address can be added on Pair when both friends are on the same tailnet.
 - TURN is intentionally not used.
 - Manual signaling exchanges an invitation and an answer. A link or a code can carry that text. There is still no relay.
 - TLock guarantees timing, not metadata privacy or offline availability.

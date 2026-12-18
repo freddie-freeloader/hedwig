@@ -30,6 +30,8 @@ port offerCreated : (E.Value -> msg) -> Sub msg
 port acceptOffer : String -> Cmd msg
 port answerCreated : (E.Value -> msg) -> Sub msg
 port setRemoteAnswer : String -> Cmd msg
+port setTailscaleAddress : String -> Cmd msg
+port tailscaleAddressLoaded : (E.Value -> msg) -> Sub msg
 port connectionStatus : (E.Value -> msg) -> Sub msg
 port prepareEnvelope : E.Value -> Cmd msg
 port envelopeSent : (E.Value -> msg) -> Sub msg
@@ -238,6 +240,8 @@ type alias Model =
     , pairAnswerError : String
     , connectionStatus : String
     , iceDetails : String
+    , tailscaleAddress : String
+    , viaTailscale : Bool
     , showDetails : Bool
     , moreOpen : Bool
     , copied : String
@@ -304,6 +308,8 @@ type Msg
     | AcceptOffer
     | AnswerResult D.Value
     | SetRemoteAnswer
+    | TailscaleAddressChanged String
+    | TailscaleAddressLoaded D.Value
     | ConnectionResult D.Value
     | ResetConnection
     | FriendNameChanged String
@@ -399,6 +405,8 @@ init flags =
       , pairAnswerError = ""
       , connectionStatus = "Disconnected"
       , iceDetails = ""
+      , tailscaleAddress = ""
+      , viaTailscale = False
       , showDetails = False
       , moreOpen = False
       , copied = ""
@@ -447,6 +455,7 @@ subscriptions _ =
         , offerCreated OfferResult
         , answerCreated AnswerResult
         , connectionStatus ConnectionResult
+        , tailscaleAddressLoaded TailscaleAddressLoaded
         , envelopeSent EnvelopeSentResult
         , envelopeReceived EnvelopeReceivedResult
         , letterDecrypted LetterDecryptedResult
@@ -788,23 +797,48 @@ update msg model =
                 Err _ ->
                     ( model, Cmd.none )
 
+        TailscaleAddressChanged value ->
+            ( { model | tailscaleAddress = value }, setTailscaleAddress value )
+
+        TailscaleAddressLoaded value ->
+            case D.decodeValue (D.field "address" D.string) value of
+                Ok address ->
+                    ( { model | tailscaleAddress = address }, Cmd.none )
+
+                Err _ ->
+                    ( model, Cmd.none )
+
         ConnectionResult value ->
             case
                 D.decodeValue
-                    (D.map2 Tuple.pair
+                    (D.map3 (\status detail path -> ( status, detail, path ))
                         (D.field "status" D.string)
                         (D.oneOf [ D.field "detail" D.string, D.succeed "" ])
+                        (D.oneOf [ D.field "path" D.string, D.succeed "" ])
                     )
                     value
             of
-                Ok ( status, detail ) ->
+                Ok ( status, detail, path ) ->
+                    let
+                        nextStatus =
+                            normalizeStatus model.connectionStatus status
+                    in
                     ( { model
-                        | connectionStatus = normalizeStatus model.connectionStatus status
+                        | connectionStatus = nextStatus
                         , iceDetails =
                             if detail == "" then
                                 model.iceDetails
                             else
                                 detail
+                        , viaTailscale =
+                            if path == "tailscale" then
+                                True
+
+                            else if nextStatus /= "Connected" then
+                                False
+
+                            else
+                                model.viaTailscale
                       }
                     , Cmd.none
                     )
@@ -833,6 +867,7 @@ update msg model =
                 , pairAnswerError = ""
                 , connectionStatus = "Disconnected"
                 , iceDetails = ""
+                , viaTailscale = False
                 , notice = Just (Notice "Connection reset" Info)
               }
             , resetConnection ()
@@ -1336,6 +1371,12 @@ pairPage model =
                 , attribute "data-state" (statusState model.connectionStatus)
                 ]
                 [ text model.connectionStatus ]
+            , if model.viaTailscale then
+                p [ class "quiet", attribute "data-testid" "tailscale-path" ]
+                    [ text "This connection is using a Tailscale address." ]
+
+              else
+                text ""
             ]
         , if model.connectionStatus == "Connected" then
             connectedStep
@@ -1345,6 +1386,7 @@ pairPage model =
         , div [ class "row" ]
             [ ghostButton [ onClick ResetConnection ] "Reset connection"
             ]
+        , tailscaleCard model
         , div [ class "card" ]
             [ ghostButton
                 [ attribute "aria-expanded" (boolAttr model.showDetails)
@@ -1374,6 +1416,32 @@ pairPage model =
                 text ""
             ]
         , identityCard model
+        ]
+
+
+tailscaleCard : Model -> Html Msg
+tailscaleCard model =
+    let
+        problem =
+            tailscaleProblem model.tailscaleAddress
+    in
+    div [ class "card" ]
+        [ h2 [] [ text "Tailscale" ]
+        , p [ class "quiet" ] [ text "Optional. If you and your friend are on the same Tailscale network, enter the Tailscale IPv4 address of this computer. It is added to the invitation and the answer. Leave this blank and the desks connect as they do now." ]
+        , label [ class "lbl", for "tailscale-address" ] [ text "Tailscale address" ]
+        , Field.input
+            ([ id "tailscale-address"
+             , type_ "text"
+             , value model.tailscaleAddress
+             , placeholder "100.64.x.x"
+             , attribute "spellcheck" "false"
+             , attribute "autocomplete" "off"
+             , attribute "inputmode" "decimal"
+             , onInput TailscaleAddressChanged
+             ]
+                ++ described "tailscale-address-error" problem
+            )
+        , fieldError "tailscale-address-error" problem
         ]
 
 
@@ -2041,6 +2109,8 @@ helpPage =
         , div [ class "stack" ]
             [ faq "How do I invite a friend?"
                 "One of you creates an invitation and sends the link. The other opens it and sends an answer link back. That link is pasted on the inviting desk, then Connect. The text can still be pasted if a link is awkward. This works when you are both here. The link does not carry the letter."
+            , faq "What if a firewall is in the way?"
+                "On Pair, each of you can enter the Tailscale IPv4 address of your own computer. The desks then try that path as well. On this computer the address is what tailscale ip -4 prints. Leave the field empty and nothing about the connection changes."
             , faq "When can a letter be read?"
                 "Not before the day it was sealed for. The seal is a public time lock, so neither of you can open it early."
             , faq "Do we both need to be here?"
@@ -2209,6 +2279,70 @@ contactChip contact =
     Button.view Button.Ghost
         [ class "chip", onClick (SelectContact contact.address) ]
         [ text contact.name ]
+
+
+tailscaleProblem : String -> String
+tailscaleProblem raw =
+    let
+        value =
+            String.trim raw
+    in
+    if value == "" || isTailscaleAddress value then
+        ""
+
+    else if List.length (String.split "." value) >= 4 then
+        "Use the Tailscale IPv4 address from this computer, such as 100.64.x.x."
+
+    else
+        ""
+
+
+isTailscaleAddress : String -> Bool
+isTailscaleAddress value =
+    case ipv4Octets (String.trim value) of
+        Just (a :: b :: _) ->
+            a == 100 && b >= 64 && b <= 127
+
+        _ ->
+            False
+
+
+ipv4Octets : String -> Maybe (List Int)
+ipv4Octets value =
+    case String.split "." value of
+        [ first, second, third, fourth ] ->
+            List.foldr collectOctet (Just []) [ first, second, third, fourth ]
+
+        _ ->
+            Nothing
+
+
+collectOctet : String -> Maybe (List Int) -> Maybe (List Int)
+collectOctet part acc =
+    case ( parseOctet part, acc ) of
+        ( Just n, Just rest ) ->
+            Just (n :: rest)
+
+        _ ->
+            Nothing
+
+
+parseOctet : String -> Maybe Int
+parseOctet part =
+    if part == "" || (String.length part > 1 && String.startsWith "0" part) then
+        Nothing
+
+    else
+        case String.toInt part of
+            Just n ->
+                if n >= 0 && n <= 255 then
+                    Just n
+
+                else
+                    Nothing
+
+            Nothing ->
+                Nothing
 
 
 fieldError : String -> String -> Html msg
